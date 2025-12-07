@@ -1,0 +1,712 @@
+config
+cinexion.php
+<?php
+$servername = "localhost";
+$username = "root";
+$password = ""; // pon tu contraseña si aplica
+$database = "vidrieria";
+
+$conn = new mysqli($servername, $username, $password, $database);
+if ($conn->connect_error) {
+    die("Conexión fallida: " . $conn->connect_error);
+}
+$conn->set_charset('utf8mb4');
+?>
+
+entradas
+crear.php
+<?php
+require '../config/conexion.php';
+require '../helpers/auth.php';
+check_auth();
+
+$idProducto = intval($_GET['id'] ?? 0);
+$mensaje = '';
+$productos = $conn->query("SELECT id, nombre FROM productos ORDER BY nombre");
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $idProducto = intval($_POST['idProducto']);
+    $cantidad = intval($_POST['cantidad']);
+    if ($cantidad <= 0) { $mensaje = 'Cantidad inválida'; }
+    else {
+        $sql = "INSERT INTO entradas (idProducto, cantidad) VALUES (?,?)";
+        $stmt = $conn->prepare($sql);
+        $stmt->bind_param('ii', $idProducto, $cantidad);
+        if ($stmt->execute()) {
+            // crear/actualizar inventario
+            $sql2 = "INSERT INTO inventario (idProducto, stockActual, stockMinimo) SELECT ?, ?, 5 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM inventario WHERE idProducto = ?)";
+            $stmt2 = $conn->prepare($sql2);
+            $stmt2->bind_param('iii', $idProducto, $cantidad, $idProducto);
+            $stmt2->execute();
+            $sql3 = "UPDATE inventario SET stockActual = stockActual + ? WHERE idProducto = ?";
+            $stmt3 = $conn->prepare($sql3);
+            $stmt3->bind_param('ii', $cantidad, $idProducto);
+            $stmt3->execute();
+            header('Location: listar.php'); exit;
+        } else {
+            $mensaje = 'Error al registrar entrada';
+        }
+    }
+}
+?>
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Entrada</title><link rel="stylesheet" href="../css/styles.css"></head>
+<body>
+<div class="sidebar"><h1>Vidriería</h1><nav><a href="../dashboard.php">Inicio</a><a href="../inventario/ver.php">Inventario</a></nav></div>
+<div class="main">
+    <h2>Registrar entrada</h2>
+    <?php if($mensaje) echo '<div class="alert">'.htmlspecialchars($mensaje).'</div>'; ?>
+    <form method="post">
+        <label>Producto</label>
+        <select name="idProducto">
+            <?php while($p = $productos->fetch_assoc()): ?>
+                <option value="<?= $p['id'] ?>" <?= $p['id']==$idProducto? 'selected':'' ?>><?= htmlspecialchars($p['nombre']) ?></option>
+            <?php endwhile; ?>
+        </select>
+        <input name="cantidad" placeholder="Cantidad" required>
+        <button type="submit">Guardar</button>
+    </form>
+</div>
+</body>
+</html>
+
+listar
+<?php
+require '../config/conexion.php';
+require '../helpers/auth.php';
+check_auth();
+
+$sql = "SELECT e.*, p.nombre FROM entradas e JOIN productos p ON p.id = e.idProducto ORDER BY e.fecha DESC";
+$res = $conn->query($sql);
+?>
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Entradas</title><link rel="stylesheet" href="../css/styles.css"></head>
+<body>
+<div class="sidebar"><h1>Vidriería</h1><nav><a href="../dashboard.php">Inicio</a><a href="../productos/listar.php">Productos</a><a href="../inventario/ver.php">Inventario</a></nav></div>
+<div class="main">
+    <h2>Entradas <a href="crear.php">[Registrar]</a></h2>
+    <table class="table"><tr><th>ID</th><th>Producto</th><th>Cantidad</th><th>Fecha</th></tr>
+    <?php if ($res && $res->num_rows>0): while($r = $res->fetch_assoc()): ?>
+        <tr><td><?= $r['id'] ?></td><td><?= htmlspecialchars($r['nombre']) ?></td><td><?= $r['cantidad'] ?></td><td><?= $r['fecha'] ?></td></tr>
+    <?php endwhile; else: ?>
+        <tr><td colspan="4">No hay entradas</td></tr>
+    <?php endif; ?>
+    </table>
+</div>
+</body>
+</html>
+
+
+helpers
+auth.php
+<?php
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+
+function check_auth() {
+    if (!isset($_SESSION['usuario_id'])) {
+        header('Location: /vidrieria/login.php');
+        exit;
+    }
+}
+?>
+
+
+
+inventario
+editar.php
+<?php
+require '../config/conexion.php';
+require '../helpers/auth.php';
+check_auth();
+$id = intval($_GET['id'] ?? 0);
+if ($id <= 0) { header('Location: ver.php'); exit; }
+
+// obtener inventario (por producto)
+$sql = "SELECT i.*, p.nombre FROM inventario i JOIN productos p ON p.id = i.idProducto WHERE i.idProducto = ? LIMIT 1";
+$stmt = $conn->prepare($sql);
+$stmt->bind_param('i', $id);
+$stmt->execute();
+$res = $stmt->get_result();
+$row = $res->fetch_assoc() ?: null;
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $stock = intval($_POST['stock']);
+    $minimo = intval($_POST['minimo']);
+    if ($row) {
+        $sql = "UPDATE inventario SET stockActual=?, stockMinimo=? WHERE idProducto=?";
+        $stmt = $conn->prepare($sql);
+        $stmt->bind_param('iii', $stock, $minimo, $id);
+        $stmt->execute();
+    } else {
+        $sql = "INSERT INTO inventario (idProducto, stockActual, stockMinimo) VALUES (?,?,?)";
+        $stmt = $conn->prepare($sql);
+        $stmt->bind_param('iii', $id, $stock, $minimo);
+        $stmt->execute();
+    }
+    header('Location: ver.php'); exit;
+}
+?>
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Editar Inventario</title><link rel="stylesheet" href="../css/styles.css"></head>
+<body>
+<div class="sidebar"><h1>Vidriería</h1><nav><a href="../dashboard.php">Inicio</a><a href="ver.php">Inventario</a></nav></div>
+<div class="main">
+    <h2>Editar Inventario - <?= htmlspecialchars($row['nombre'] ?? 'Producto') ?></h2>
+    <form method="post">
+        <input name="stock" value="<?= htmlspecialchars($row['stockActual'] ?? 0) ?>" placeholder="Stock actual">
+        <input name="minimo" value="<?= htmlspecialchars($row['stockMinimo'] ?? 5) ?>" placeholder="Stock mínimo">
+        <button type="submit">Guardar</button>
+    </form>
+</div>
+</body>
+</html>
+
+
+ver.php
+<?php
+require '../config/conexion.php';
+require '../helpers/auth.php';
+check_auth();
+
+$sql = "SELECT p.id, p.nombre, p.tipo, p.grosor, p.alto, p.ancho, p.precio, COALESCE(i.stockActual,0) as stockActual, COALESCE(i.stockMinimo,5) as stockMinimo
+        FROM productos p LEFT JOIN inventario i ON i.idProducto = p.id";
+$res = $conn->query($sql);
+?>
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Inventario</title><link rel="stylesheet" href="../css/styles.css"></head>
+<body>
+<div class="sidebar"><h1>Vidriería</h1><nav><a href="../dashboard.php">Inicio</a><a href="../productos/listar.php">Productos</a><a href="ver.php">Inventario</a></nav></div>
+<div class="main">
+    <h2>Inventario</h2>
+    <table class="table">
+        <tr><th>ID</th><th>Nombre</th><th>Tipo</th><th>Grosor</th><th>Alto</th><th>Ancho</th><th>Precio</th><th>Stock</th><th>Mínimo</th><th>Acciones</th></tr>
+        <?php if ($res && $res->num_rows > 0): while($row = $res->fetch_assoc()): ?>
+        <tr>
+            <td><?= $row['id'] ?></td>
+            <td><?= htmlspecialchars($row['nombre']) ?></td>
+            <td><?= htmlspecialchars($row['tipo']) ?></td>
+            <td><?= $row['grosor'] ?></td>
+            <td><?= $row['alto'] ?></td>
+            <td><?= $row['ancho'] ?></td>
+            <td><?= $row['precio'] ?></td>
+            <td><?= $row['stockActual'] ?></td>
+            <td><?= $row['stockMinimo'] ?></td>
+            <td>
+                <a href="editar.php?id=<?= $row['id'] ?>">Editar</a>
+                <a href="../entradas/crear.php?id=<?= $row['id'] ?>">Entradas</a>
+                <a href="../salidas/crear.php?id=<?= $row['id'] ?>">Salidas</a>
+            </td>
+        </tr>
+        <?php endwhile; else: ?>
+        <tr><td colspan="10">No hay productos</td></tr>
+        <?php endif; ?>
+    </table>
+</div>
+</body>
+</html>
+
+
+productos
+crear.php
+<?php
+require '../config/conexion.php';
+require '../helpers/auth.php';
+check_auth();
+$mensaje = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $nombre = trim($_POST['nombre']);
+    $tipo = trim($_POST['tipo']) ?: null;
+    $grosor = $_POST['grosor'] !== '' ? $_POST['grosor'] : null;
+    $alto = $_POST['alto'] !== '' ? $_POST['alto'] : null;
+    $ancho = $_POST['ancho'] !== '' ? $_POST['ancho'] : null;
+    $precio = $_POST['precio'] !== '' ? $_POST['precio'] : null;
+    $stock = intval($_POST['stock'] ?? 0);
+
+    $sql = "INSERT INTO productos (nombre,tipo,grosor,alto,ancho,precio) VALUES (?,?,?,?,?,?)";
+    $stmt = $conn->prepare($sql);
+    $stmt->bind_param('ssdddd', $nombre, $tipo, $grosor, $alto, $ancho, $precio);
+    if ($stmt->execute()) {
+        $idProducto = $conn->insert_id;
+        // Crear registro en inventario (si no existe)
+        $sql2 = "INSERT INTO inventario (idProducto, stockActual, stockMinimo) VALUES (?,?,5)";
+        $stmt2 = $conn->prepare($sql2);
+        $stmt2->bind_param('ii', $idProducto, $stock);
+        $stmt2->execute();
+        header('Location: listar.php');
+        exit;
+    } else {
+        $mensaje = 'Error al crear producto.';
+    }
+}
+?>
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Crear producto</title><link rel="stylesheet" href="../css/styles.css"></head>
+<body>
+<div class="sidebar"><h1>Vidriería</h1><nav><a href="../dashboard.php">Inicio</a><a href="listar.php">Productos</a></nav></div>
+<div class="main">
+    <h2>Crear producto</h2>
+    <?php if($mensaje) echo '<div class="alert">'.htmlspecialchars($mensaje).'</div>'; ?>
+    <form method="post">
+        <input name="nombre" placeholder="Nombre" required>
+        <input name="tipo" placeholder="Tipo">
+        <input name="grosor" placeholder="Grosor (mm)">
+        <input name="alto" placeholder="Alto (cm)">
+        <input name="ancho" placeholder="Ancho (cm)">
+        <input name="precio" placeholder="Precio">
+        <input name="stock" placeholder="Stock inicial (opcional)">
+        <button type="submit">Guardar</button>
+    </form>
+</div>
+</body>
+</html>
+
+
+editar.php
+<?php
+require '../config/conexion.php';
+require '../helpers/auth.php';
+check_auth();
+$id = intval($_GET['id'] ?? 0);
+if ($id <= 0) { header('Location: listar.php'); exit; }
+
+$sql = "SELECT * FROM productos WHERE id = ? LIMIT 1";
+$stmt = $conn->prepare($sql);
+$stmt->bind_param('i', $id);
+stmt_execute:
+$stmt->execute();
+$res = $stmt->get_result();
+if ($res->num_rows === 0) { header('Location: listar.php'); exit; }
+$producto = $res->fetch_assoc();
+$mensaje = '';
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $nombre = trim($_POST['nombre']);
+    $tipo = trim($_POST['tipo']) ?: null;
+    $grosor = $_POST['grosor'] !== '' ? $_POST['grosor'] : null;
+    $alto = $_POST['alto'] !== '' ? $_POST['alto'] : null;
+    $ancho = $_POST['ancho'] !== '' ? $_POST['ancho'] : null;
+    $precio = $_POST['precio'] !== '' ? $_POST['precio'] : null;
+
+    $sql = "UPDATE productos SET nombre=?, tipo=?, grosor=?, alto=?, ancho=?, precio=? WHERE id=?";
+    $stmt = $conn->prepare($sql);
+    $stmt->bind_param('ssddddi', $nombre, $tipo, $grosor, $alto, $ancho, $precio, $id);
+    if ($stmt->execute()) {
+        header('Location: listar.php'); exit;
+    } else {
+        $mensaje = 'Error al actualizar.';
+    }
+}
+?>
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Editar</title><link rel="stylesheet" href="../css/styles.css"></head>
+<body>
+<div class="sidebar"><h1>Vidriería</h1><nav><a href="../dashboard.php">Inicio</a><a href="listar.php">Productos</a></nav></div>
+<div class="main">
+    <h2>Editar producto</h2>
+    <?php if($mensaje) echo '<div class="alert">'.htmlspecialchars($mensaje).'</div>'; ?>
+    <form method="post">
+        <input name="nombre" value="<?=htmlspecialchars($producto['nombre'])?>" required>
+        <input name="tipo" value="<?=htmlspecialchars($producto['tipo'])?>">
+        <input name="grosor" value="<?=htmlspecialchars($producto['grosor'])?>">
+        <input name="alto" value="<?=htmlspecialchars($producto['alto'])?>">
+        <input name="ancho" value="<?=htmlspecialchars($producto['ancho'])?>">
+        <input name="precio" value="<?=htmlspecialchars($producto['precio'])?>">
+        <button type="submit">Guardar</button>
+    </form>
+</div>
+</body>
+</html>
+
+
+eliminar.php
+<?php
+require '../config/conexion.php';
+require '../helpers/auth.php';
+check_auth();
+$id = intval($_GET['id'] ?? 0);
+if ($id > 0) {
+    $sql = "DELETE FROM productos WHERE id = ?";
+    $stmt = $conn->prepare($sql);
+    $stmt->bind_param('i', $id);
+    $stmt->execute();
+}
+header('Location: listar.php');
+exit;
+?>
+
+
+listar.php
+<?php
+require '../config/conexion.php';
+require '../helpers/auth.php';
+check_auth();
+
+$sql = "SELECT p.*, COALESCE(i.stockActual,0) as stockActual, COALESCE(i.stockMinimo,5) as stockMinimo
+        FROM productos p LEFT JOIN inventario i ON i.idProducto = p.id";
+$res = $conn->query($sql);
+?>
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Productos</title><link rel="stylesheet" href="../css/styles.css"></head>
+<body>
+<div class="sidebar">
+    <h1>Vidriería</h1>
+    <nav>
+        <a href="../dashboard.php">Inicio</a>
+        <a href="listar.php">Productos</a>
+        <a href="../inventario/ver.php">Inventario</a>
+    </nav>
+</div>
+<div class="main">
+    <h2>Productos <a href="crear.php" style="margin-left:10px;">[Crear]</a></h2>
+    <table class="table">
+        <tr><th>ID</th><th>Nombre</th><th>Tipo</th><th>Grosor</th><th>Alto</th><th>Ancho</th><th>Precio</th><th>Stock</th><th>Acciones</th></tr>
+        <?php if ($res && $res->num_rows > 0): while($row = $res->fetch_assoc()): ?>
+        <tr>
+            <td><?= $row['id'] ?></td>
+            <td><?= htmlspecialchars($row['nombre']) ?></td>
+            <td><?= htmlspecialchars($row['tipo']) ?></td>
+            <td><?= $row['grosor'] ?></td>
+            <td><?= $row['alto'] ?></td>
+            <td><?= $row['ancho'] ?></td>
+            <td><?= $row['precio'] ?></td>
+            <td><?= $row['stockActual'] ?></td>
+            <td>
+                <a href="editar.php?id=<?= $row['id'] ?>">Editar</a>
+                <a href="eliminar.php?id=<?= $row['id'] ?>" onclick="return confirm('Eliminar?')">Eliminar</a>
+            </td>
+        </tr>
+        <?php endwhile; else: ?>
+        <tr><td colspan="9">No hay productos</td></tr>
+        <?php endif; ?>
+    </table>
+</div>
+</body>
+</html>
+
+
+salidas
+crear.php
+<?php
+require '../config/conexion.php';
+require '../helpers/auth.php';
+check_auth();
+
+$idProducto = intval($_GET['id'] ?? 0);
+$mensaje = '';
+$productos = $conn->query("SELECT id, nombre FROM productos ORDER BY nombre");
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $idProducto = intval($_POST['idProducto']);
+    $cantidad = intval($_POST['cantidad']);
+    if ($cantidad <= 0) { $mensaje = 'Cantidad inválida'; }
+    else {
+        $sql = "INSERT INTO salidas (idProducto, cantidad) VALUES (?,?)";
+        $stmt = $conn->prepare($sql);
+        $stmt->bind_param('ii', $idProducto, $cantidad);
+        if ($stmt->execute()) {
+            // reducir inventario (no permitir negativos)
+            $sql3 = "UPDATE inventario SET stockActual = GREATEST(stockActual - ?, 0) WHERE idProducto = ?";
+            $stmt3 = $conn->prepare($sql3);
+            $stmt3->bind_param('ii', $cantidad, $idProducto);
+            $stmt3->execute();
+            header('Location: listar.php'); exit;
+        } else {
+            $mensaje = 'Error al registrar salida';
+        }
+    }
+}
+?>
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Salida</title><link rel="stylesheet" href="../css/styles.css"></head>
+<body>
+<div class="sidebar"><h1>Vidriería</h1><nav><a href="../dashboard.php">Inicio</a><a href="../inventario/ver.php">Inventario</a></nav></div>
+<div class="main">
+    <h2>Registrar salida</h2>
+    <?php if($mensaje) echo '<div class="alert">'.htmlspecialchars($mensaje).'</div>'; ?>
+    <form method="post">
+        <label>Producto</label>
+        <select name="idProducto">
+            <?php while($p = $productos->fetch_assoc()): ?>
+                <option value="<?= $p['id'] ?>" <?= $p['id']==$idProducto? 'selected':'' ?>><?= htmlspecialchars($p['nombre']) ?></option>
+            <?php endwhile; ?>
+        </select>
+        <input name="cantidad" placeholder="Cantidad" required>
+        <button type="submit">Guardar</button>
+    </form>
+</div>
+</body>
+</html>
+
+
+listar.php
+<?php
+require '../config/conexion.php';
+require '../helpers/auth.php';
+check_auth();
+
+$sql = "SELECT s.*, p.nombre FROM salidas s JOIN productos p ON p.id = s.idProducto ORDER BY s.fecha DESC";
+$res = $conn->query($sql);
+?>
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Salidas</title><link rel="stylesheet" href="../css/styles.css"></head>
+<body>
+<div class="sidebar"><h1>Vidriería</h1><nav><a href="../dashboard.php">Inicio</a><a href="../productos/listar.php">Productos</a><a href="../inventario/ver.php">Inventario</a></nav></div>
+<div class="main">
+    <h2>Salidas <a href="crear.php">[Registrar]</a></h2>
+    <table class="table"><tr><th>ID</th><th>Producto</th><th>Cantidad</th><th>Fecha</th></tr>
+    <?php if ($res && $res->num_rows>0): while($r = $res->fetch_assoc()): ?>
+        <tr><td><?= $r['id'] ?></td><td><?= htmlspecialchars($r['nombre']) ?></td><td><?= $r['cantidad'] ?></td><td><?= $r['fecha'] ?></td></tr>
+    <?php endwhile; else: ?>
+        <tr><td colspan="4">No hay salidas</td></tr>
+    <?php endif; ?>
+    </table>
+</div>
+</body>
+</html>
+
+
+
+agregar_producto.html
+<a href="agregar_producto.html">Agregar producto</a>
+    <a href="ver_inventario.php">Ver inventario</a>
+    <a href="logout.php">Cerrar sesion</a>
+
+<form action="agregar_producto.php" method="POST">
+    <input name="nombre" placeholder="Nombre producto" required>
+    <input name="tipo" placeholder="Tipo">
+    <input name="grosor" placeholder="Grosor">
+    <input name="alto" placeholder="Alto (cm)">
+    <input name="ancho" placeholder="Ancho (cm)">
+    <input name="precio" placeholder="Precio" required>
+    <button type="submit">Guardar</button>
+</form>
+
+
+
+dashboard.php
+<?php
+require 'config/conexion.php';
+require 'helpers/auth.php';
+check_auth();
+?>
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dashboard - Vidriería</title>
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<div class="sidebar">
+    <h1>Vidriería</h1>
+    <nav>
+        <a href="dashboard.php">Inicio</a>
+        <a href="productos/listar.php">Productos</a>
+        <a href="inventario/ver.php">Inventario</a>
+        <a href="entradas/listar.php">Entradas</a>
+        <a href="salidas/listar.php">Salidas</a>
+        <a href="reportes.php">Reportes</a>
+        <a href="logout.php">Cerrar sesión</a>
+    </nav>
+</div>
+<div class="main">
+    <h2>Bienvenido, <?=htmlspecialchars($_SESSION['usuario_nombre'])?></h2>
+    <p>Usa el menú para gestionar productos e inventario.</p>
+</div>
+</body>
+</html>
+
+
+index.php
+<?php
+session_start();
+if (isset($_SESSION['usuario_id'])) {
+    header('Location: dashboard.php');
+    exit;
+}
+header('Location: login.php');
+exit;
+?>
+
+
+login.php
+<?php
+require 'config/conexion.php';
+session_start();
+$mensaje = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $usuario = trim($_POST['usuario'] ?? '');
+    $pass = $_POST['contrasena'] ?? '';
+
+    if ($usuario === '' || $pass === '') {
+        $mensaje = 'Completa todos los campos.';
+    } else {
+        $sql = "SELECT id, nombre, usuario, contrasena FROM usuarios WHERE usuario = ? LIMIT 1";
+        $stmt = $conn->prepare($sql);
+        $stmt->bind_param('s', $usuario);
+        $stmt->execute();
+        $res = $stmt->get_result();
+        if ($res && $res->num_rows === 1) {
+            $row = $res->fetch_assoc();
+            // password_verify para contraseñas hasheadas
+            if (password_verify($pass, $row['contrasena'])) {
+                $_SESSION['usuario_id'] = $row['id'];
+                $_SESSION['usuario_nombre'] = $row['nombre'];
+                $_SESSION['usuario'] = $row['usuario'];
+                header('Location: dashboard.php');
+                exit;
+            } else {
+                $mensaje = 'Usuario o contraseña incorrectos.';
+            }
+        } else {
+            $mensaje = 'Usuario o contraseña incorrectos.';
+        }
+    }
+}
+?>
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Login - Vidriería</title>
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body class="centered">
+<div class="card">
+    <h2>Iniciar sesión</h2>
+    <?php if($mensaje): ?><div class="alert"><?=htmlspecialchars($mensaje)?></div><?php endif; ?>
+    <form method="post" action="">
+        <input type="text" name="usuario" placeholder="Usuario" required>
+        <input type="password" name="contrasena" placeholder="Contraseña" required>
+        <button type="submit">Entrar</button>
+    </form>
+    <p>¿No tienes cuenta? <a href="register.php">Regístrate</a></p>
+</div>
+</body>
+</html>
+
+
+logout.php
+<?php
+session_start();
+session_unset();
+session_destroy();
+header('Location: login.php');
+exit;
+?>
+
+
+
+register.php
+<?php
+require 'config/conexion.php';
+$mensaje = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $nombre = trim($_POST['nombre'] ?? '');
+    $usuario = trim($_POST['usuario'] ?? '');
+    $contrasena = $_POST['contrasena'] ?? '';
+
+    if ($nombre === '' || $usuario === '' || $contrasena === '') {
+        $mensaje = 'Completa todos los campos.';
+    } else {
+        $sql = "SELECT id FROM usuarios WHERE usuario = ? LIMIT 1";
+        $stmt = $conn->prepare($sql);
+        $stmt->bind_param('s', $usuario);
+        $stmt->execute();
+        $res = $stmt->get_result();
+        if ($res && $res->num_rows > 0) {
+            $mensaje = 'El nombre de usuario ya existe.';
+        } else {
+            $hash = password_hash($contrasena, PASSWORD_DEFAULT);
+            $sql = "INSERT INTO usuarios (nombre, usuario, contrasena) VALUES (?,?,?)";
+            $stmt = $conn->prepare($sql);
+            $stmt->bind_param('sss', $nombre, $usuario, $hash);
+            if ($stmt->execute()) {
+                $mensaje = 'Usuario creado. Ya puedes iniciar sesión.';
+            } else {
+                $mensaje = 'Error al crear usuario.';
+            }
+        }
+    }
+}
+?>
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Registro - Vidriería</title>
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body class="centered">
+<div class="card">
+    <h2>Registro de usuario</h2>
+    <?php if($mensaje): ?><div class="alert"><?=htmlspecialchars($mensaje)?></div><?php endif; ?>
+    <form method="post" action="">
+        <input type="text" name="nombre" placeholder="Nombre completo" required>
+        <input type="text" name="usuario" placeholder="Usuario" required>
+        <input type="password" name="contrasena" placeholder="Contraseña" required>
+        <button type="submit">Crear cuenta</button>
+    </form>
+    <p>¿Ya tienes cuenta? <a href="login.php">Iniciar sesión</a></p>
+</div>
+</body>
+</html>
+
+
+reportes.php
+<?php
+require 'config/conexion.php';
+require 'helpers/auth.php';
+check_auth();
+
+$sql = "SELECT p.nombre, COALESCE(i.stockActual,0) as stockActual, COALESCE(i.stockMinimo,5) as stockMinimo
+        FROM productos p LEFT JOIN inventario i ON i.idProducto = p.id
+        WHERE COALESCE(i.stockActual,0) < COALESCE(i.stockMinimo,5)";
+$res_bajo = $conn->query($sql);
+
+$sql2 = "SELECT COUNT(*) as totalProductos, SUM(COALESCE(i.stockActual,0)) as totalStock FROM productos p LEFT JOIN inventario i ON i.idProducto = p.id";
+$res_total = $conn->query($sql2)->fetch_assoc();
+?>
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Reportes</title><link rel="stylesheet" href="css/styles.css"></head>
+<body>
+<div class="sidebar"><h1>Vidriería</h1><nav><a href="dashboard.php">Inicio</a><a href="productos/listar.php">Productos</a><a href="inventario/ver.php">Inventario</a></nav></div>
+<div class="main">
+    <h2>Reportes</h2>
+    <h3>Productos con stock bajo</h3>
+    <table class="table"><tr><th>Producto</th><th>Stock</th><th>Mínimo</th></tr>
+    <?php if ($res_bajo && $res_bajo->num_rows>0): while($r = $res_bajo->fetch_assoc()): ?>
+        <tr><td><?=htmlspecialchars($r['nombre'])?></td><td><?=$r['stockActual']?></td><td><?=$r['stockMinimo']?></td></tr>
+    <?php endwhile; else: ?>
+        <tr><td colspan="3">No hay productos con stock bajo</td></tr>
+    <?php endif; ?>
+    </table>
+
+    <h3>Resumen general</h3>
+    <p>Total de productos: <?= $res_total['totalProductos'] ?></p>
+    <p>Total de unidades en stock: <?= $res_total['totalStock'] ?></p>
+</div>
+</body>
+</html>
+
+
+
+
+
